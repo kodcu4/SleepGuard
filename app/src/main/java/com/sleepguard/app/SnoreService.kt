@@ -1,22 +1,31 @@
+
 package com.sleepguard.app
 
-import android.app.*
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import kotlin.math.sqrt
-import kotlin.math.log10
 
 class SnoreService : Service() {
 
     @Volatile
     private var running = false
 
-    private var recorder: AudioRecord? = null
+    private var worker: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
+
+    private val sampleRate = 16000
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -28,119 +37,204 @@ class SnoreService : Service() {
 
         if (running) return START_NOT_STICKY
 
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         val manager = getSystemService(
             NotificationManager::class.java
         )
 
-        manager.createNotificationChannel(
-            NotificationChannel(
-                "tracking",
-                "Uyku Takibi",
-                NotificationManager.IMPORTANCE_LOW
-            )
+        val channel = NotificationChannel(
+            "sleep_tracking",
+            "Uyku takibi",
+            NotificationManager.IMPORTANCE_LOW
         )
+
+        channel.enableVibration(false)
+        channel.setSound(null, null)
+        manager.createNotificationChannel(channel)
 
         val notification = Notification.Builder(
-            this, "tracking"
+            this, "sleep_tracking"
         )
             .setContentTitle("SleepGuard")
-            .setContentText("Ses takibi devam ediyor")
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentText("Ses analizi çalışıyor")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .build()
 
-        startForeground(1, notification)
+        if (Build.VERSION.SDK_INT >= 30) {
+            startForeground(
+                100,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        } else {
+            startForeground(100, notification)
+        }
 
-        val power = getSystemService(
-            PowerManager::class.java
-        )
+        running = true
 
-        wakeLock = power.newWakeLock(
+        val powerManager = getSystemService(
+            POWER_SERVICE
+        ) as PowerManager
+
+        wakeLock = powerManager.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
             "SleepGuard:Tracking"
         )
 
         wakeLock?.acquire(10 * 60 * 60 * 1000L)
 
-        running = true
-
-        Thread {
+        worker = Thread {
             analyzeAudio()
-        }.start()
+        }
+
+        worker?.start()
 
         return START_NOT_STICKY
     }
 
     private fun analyzeAudio() {
 
-        val sampleRate = 16000
+        var recorder: AudioRecord? = null
+        var detector: SnoreDetector? = null
 
-        val bufferSize = AudioRecord.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
+        val prefs = getSharedPreferences(
+            "sleepguard", MODE_PRIVATE
         )
 
-        if (bufferSize <= 0) {
-            stopSelf()
-            return
-        }
+        var snoreCount = 0
+        var consecutive = 0
+        var lastSnore = 0L
+
+        prefs.edit()
+            .putBoolean("tracking", true)
+            .putLong("start_time", System.currentTimeMillis())
+            .putInt("snore_count", 0)
+            .putFloat("snore_score", 0f)
+            .putString("detected_sound", "Hazirlaniyor")
+            .apply()
 
         try {
-            val audio = AudioRecord(
+
+            detector = SnoreDetector(this)
+
+            val minBuffer = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+
+            require(minBuffer > 0)
+
+            recorder = AudioRecord(
                 MediaRecorder.AudioSource.MIC,
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
-                bufferSize
+                maxOf(minBuffer, sampleRate * 4)
             )
 
-            recorder = audio
+            check(recorder.state == AudioRecord.STATE_INITIALIZED)
 
-            val buffer = ShortArray(bufferSize / 2)
+            val samples = ShortArray(sampleRate)
 
-            audio.startRecording()
+            recorder.startRecording()
 
             while (running) {
 
-                val count = audio.read(
-                    buffer, 0, buffer.size
-                )
+                var offset = 0
 
-                if (count < 0) break
+                while (running && offset < samples.size) {
 
-                if (count > 0) {
-
-                    var sum = 0.0
-
-                    for (i in 0 until count) {
-                        val sample = buffer[i] / 32768.0
-                        sum += sample * sample
-                    }
-
-                    val rms = sqrt(sum / count)
-
-                    val db = 20 * log10(
-                        rms.coerceAtLeast(0.000001)
+                    val read = recorder.read(
+                        samples,
+                        offset,
+                        samples.size - offset
                     )
 
-                    getSharedPreferences(
-                        "sleepguard", MODE_PRIVATE
-                    ).edit()
-                        .putFloat("audio_level", db.toFloat())
+                    if (read <= 0) {
+                        throw IllegalStateException(
+                            "Mikrofon okuma hatasi: $read"
+                        )
+                    }
+
+                    offset += read
+                }
+
+                if (!running) break
+
+                val result = detector.analyze(samples)
+
+                var sum = 0.0
+
+                for (sample in samples) {
+                    sum += sample.toDouble() * sample
+                }
+
+                val rms = sqrt(sum / samples.size)
+
+                val now = System.currentTimeMillis()
+
+                if (result.isSnoring) {
+                    consecutive++
+                } else {
+                    consecutive = 0
+                }
+
+                if (consecutive >= 2 &&
+                    now - lastSnore >= 10000L) {
+
+                    snoreCount++
+                    lastSnore = now
+
+                    prefs.edit()
+                        .putLong("last_snore_time", now)
                         .apply()
                 }
+
+                prefs.edit()
+                    .putInt("audio_level", rms.toInt())
+                    .putInt("snore_count", snoreCount)
+                    .putFloat("snore_score", result.snoreScore)
+                    .putString("detected_sound", result.label)
+                    .apply()
             }
 
         } catch (e: Exception) {
-            stopSelf()
+
+            prefs.edit()
+                .putString(
+                    "detected_sound",
+                    "Hata: ${e.message}"
+                )
+                .apply()
+
         } finally {
+
             try {
                 recorder?.stop()
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
 
             recorder?.release()
-            recorder = null
+            detector?.close()
+
+            running = false
+
+            prefs.edit()
+                .putBoolean("tracking", false)
+                .putLong(
+                    "end_time",
+                    System.currentTimeMillis()
+                )
+                .apply()
+
             stopSelf()
         }
     }
@@ -149,9 +243,13 @@ class SnoreService : Service() {
 
         running = false
 
-        if (wakeLock?.isHeld == true) {
-            wakeLock?.release()
+        wakeLock?.let {
+            if (it.isHeld) it.release()
         }
+
+        wakeLock = null
+
+        stopForeground(STOP_FOREGROUND_REMOVE)
 
         super.onDestroy()
     }
