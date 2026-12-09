@@ -15,9 +15,17 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.sqrt
 
 class SnoreService : Service() {
+
+    companion object {
+        @Volatile
+        var sessionActive = false
+            private set
+    }
 
     @Volatile
     private var running = false
@@ -35,10 +43,18 @@ class SnoreService : Service() {
         startId: Int
     ): Int {
 
-        if (running) return START_NOT_STICKY
+        if (intent?.action == "stop") {
+            running = false
+            return START_NOT_STICKY
+        }
 
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED) {
+        if (worker?.isAlive == true || running) {
+            return START_NOT_STICKY
+        }
+
+        if (checkSelfPermission(
+                Manifest.permission.RECORD_AUDIO
+            ) != PackageManager.PERMISSION_GRANTED) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -61,7 +77,7 @@ class SnoreService : Service() {
             this, "sleep_tracking"
         )
             .setContentTitle("SleepGuard")
-            .setContentText("Yapay zekâ ses analizi aktif")
+            .setContentText("Yapay zeka ses analizi aktif")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -78,6 +94,7 @@ class SnoreService : Service() {
         }
 
         running = true
+        sessionActive = true
 
         val powerManager = getSystemService(
             POWER_SERVICE
@@ -108,19 +125,33 @@ class SnoreService : Service() {
             "sleepguard", MODE_PRIVATE
         )
 
+        val sessionStart = System.currentTimeMillis()
+
+        val saveAudio = prefs.getBoolean(
+            "save_audio", false
+        )
+
+        val threshold = prefs.getFloat(
+            "threshold", 0.80f
+        ).coerceIn(0.60f, 0.95f)
+
+        val storage = SnoreRecorder(this)
+        val candidate = ShortArray(sampleRate * 3)
+
+        var savedCount = 0
         var snoreCount = 0
         var consecutive = 0
-        var eventActive = false
         var quietFrames = 0
+        var eventActive = false
 
         prefs.edit()
             .putBoolean("tracking", true)
-            .putLong("start_time", System.currentTimeMillis())
+            .putLong("start_time", sessionStart)
             .putInt("snore_count", 0)
             .putInt("audio_level", 0)
             .putFloat("snore_score", 0f)
             .putLong("last_snore_time", 0L)
-            .putString("detected_sound", "Hazırlanıyor")
+            .putString("detected_sound", "Hazirlaniyor")
             .apply()
 
         try {
@@ -166,7 +197,7 @@ class SnoreService : Service() {
 
                     if (read <= 0) {
                         throw IllegalStateException(
-                            "Mikrofon okuma hatası: $read"
+                            "Mikrofon okuma hatasi: $read"
                         )
                     }
 
@@ -184,9 +215,24 @@ class SnoreService : Service() {
                 }
 
                 val rms = sqrt(sum / samples.size)
+
                 val now = System.currentTimeMillis()
 
-                if (result.isSnoring) {
+                val isSnoring =
+                    result.snoreScore >= threshold &&
+                    result.label.equals(
+                        "Snoring",
+                        ignoreCase = true
+                    )
+
+                if (isSnoring) {
+
+                    if (saveAudio && consecutive < 3) {
+                        samples.copyInto(
+                            candidate,
+                            consecutive * sampleRate
+                        )
+                    }
 
                     consecutive++
                     quietFrames = 0
@@ -205,6 +251,20 @@ class SnoreService : Service() {
 
                     snoreCount++
                     eventActive = true
+
+                    if (
+                        saveAudio &&
+                        prefs.getBoolean("save_audio", false) &&
+                        savedCount < 100 &&
+                        storage.getRecordings().size < 300
+                    ) {
+
+                        try {
+                            storage.save(candidate)
+                            savedCount++
+                        } catch (_: Exception) {
+                        }
+                    }
 
                     prefs.edit()
                         .putLong("last_snore_time", now)
@@ -230,23 +290,42 @@ class SnoreService : Service() {
 
         } finally {
 
-            try {
-                recorder?.stop()
-            } catch (_: Exception) {
+            runCatching { recorder?.stop() }
+            runCatching { recorder?.release() }
+            runCatching { detector?.close() }
+
+            val end = System.currentTimeMillis()
+
+            val history = runCatching {
+                JSONArray(
+                    prefs.getString("history", "[]") ?: "[]"
+                )
+            }.getOrDefault(JSONArray())
+
+            val updated = JSONArray()
+
+            updated.put(
+                JSONObject()
+                    .put("start", sessionStart)
+                    .put("end", end)
+                    .put("count", snoreCount)
+                    .put("clips", savedCount)
+            )
+
+            for (i in 0 until minOf(history.length(), 99)) {
+                history.optJSONObject(i)?.let {
+                    updated.put(it)
+                }
             }
 
-            recorder?.release()
-            detector?.close()
+            prefs.edit()
+                .putString("history", updated.toString())
+                .putBoolean("tracking", false)
+                .putLong("end_time", end)
+                .apply()
 
             running = false
-
-            prefs.edit()
-                .putBoolean("tracking", false)
-                .putLong(
-                    "end_time",
-                    System.currentTimeMillis()
-                )
-                .apply()
+            sessionActive = false
 
             stopSelf()
         }
@@ -255,6 +334,7 @@ class SnoreService : Service() {
     override fun onDestroy() {
 
         running = false
+        sessionActive = false
 
         wakeLock?.let {
             if (it.isHeld) it.release()
