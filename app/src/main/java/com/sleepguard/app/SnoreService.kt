@@ -1,4 +1,3 @@
-
 package com.sleepguard.app
 
 import android.Manifest
@@ -34,6 +33,8 @@ class SnoreService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
 
     private val sampleRate = 16000
+    private val silenceThreshold = 12.0
+    private val quietCheckInterval = 5
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -52,10 +53,11 @@ class SnoreService : Service() {
             return START_NOT_STICKY
         }
 
-        if (checkSelfPermission(
+        if (
+            checkSelfPermission(
                 Manifest.permission.RECORD_AUDIO
-            ) != PackageManager.PERMISSION_GRANTED) {
-
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -76,25 +78,23 @@ class SnoreService : Service() {
         manager.createNotificationChannel(channel)
 
         val notification = Notification.Builder(
-            this, "sleep_tracking"
+            this,
+            "sleep_tracking"
         )
             .setContentTitle("SleepGuard")
-            .setContentText("Gelismis ses analizi aktif")
+            .setContentText("Enerji tasarruflu ses analizi aktif")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
 
         if (Build.VERSION.SDK_INT >= 30) {
-
             startForeground(
                 100,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             )
-
         } else {
-
             startForeground(100, notification)
         }
 
@@ -127,23 +127,29 @@ class SnoreService : Service() {
         var detector: SnoreDetector? = null
 
         val prefs = getSharedPreferences(
-            "sleepguard", MODE_PRIVATE
+            "sleepguard",
+            MODE_PRIVATE
         )
+
+        val powerManager = getSystemService(
+            POWER_SERVICE
+        ) as PowerManager
 
         val sessionStart = System.currentTimeMillis()
 
         val saveAudio = prefs.getBoolean(
-            "save_audio", false
+            "save_audio",
+            false
+        )
+
+        val sensitivity = prefs.getFloat(
+            "threshold",
+            0.80f
         )
 
         val threshold = when {
-
-            prefs.getFloat("threshold", 0.80f) <= 0.60f ->
-                0.25f
-
-            prefs.getFloat("threshold", 0.80f) >= 0.90f ->
-                0.65f
-
+            sensitivity <= 0.60f -> 0.25f
+            sensitivity >= 0.90f -> 0.65f
             else -> 0.45f
         }
 
@@ -154,8 +160,18 @@ class SnoreService : Service() {
 
         var snoreCount = 0
         var savedCount = 0
+
         var quietFrames = 0
+        var silenceFrames = 0
+
         var eventActive = false
+        var followUpFrames = 0
+
+        var totalFrames = 0
+        var analyzedFrames = 0
+
+        var lastUiUpdate = 0L
+        var lastSnoreTime = 0L
 
         prefs.edit()
             .putBoolean("tracking", true)
@@ -219,12 +235,11 @@ class SnoreService : Service() {
 
                 if (!running) break
 
-                val result = detector.analyze(samples)
+                totalFrames++
 
                 var sum = 0.0
 
                 for (sample in samples) {
-
                     sum += sample.toDouble() * sample
                 }
 
@@ -232,8 +247,57 @@ class SnoreService : Service() {
 
                 val now = System.currentTimeMillis()
 
+                if (rms >= silenceThreshold) {
+                    silenceFrames = 0
+                } else {
+                    silenceFrames++
+                }
+
+                val recordingEnabled =
+                    saveAudio &&
+                    prefs.getBoolean("save_audio", false)
+
+                if (recordingEnabled) {
+
+                    recentAudio.addLast(samples.copyOf())
+
+                    while (recentAudio.size > 5) {
+                        recentAudio.removeFirst()
+                    }
+
+                } else {
+                    recentAudio.clear()
+                }
+
+                val shouldAnalyze =
+                    rms >= silenceThreshold ||
+                    silenceFrames % quietCheckInterval == 0 ||
+                    followUpFrames > 0
+
+                if (followUpFrames > 0) {
+                    followUpFrames--
+                }
+
+                var snoreScore = 0f
+                var detectedLabel = "Sessizlik"
+
+                if (shouldAnalyze) {
+
+                    val result = detector.analyze(samples)
+
+                    analyzedFrames++
+
+                    snoreScore = result.snoreScore
+                    detectedLabel = result.label
+
+                    if (snoreScore >= threshold) {
+                        followUpFrames = 3
+                    }
+                }
+
                 val possibleSnore =
-                    result.snoreScore >= threshold
+                    shouldAnalyze &&
+                    snoreScore >= threshold
 
                 recentHits.addLast(possibleSnore)
 
@@ -241,19 +305,9 @@ class SnoreService : Service() {
                     recentHits.removeFirst()
                 }
 
-                if (saveAudio) {
-
-                    recentAudio.addLast(samples.copyOf())
-
-                    while (recentAudio.size > 5) {
-                        recentAudio.removeFirst()
-                    }
-                }
-
                 val hits = recentHits.count { it }
 
-                val strongSnore =
-                    result.snoreScore >= 0.85f
+                val strongSnore = snoreScore >= 0.85f
 
                 val confirmedSnore =
                     possibleSnore &&
@@ -274,14 +328,18 @@ class SnoreService : Service() {
                     }
                 }
 
+                var newEvent = false
+
                 if (confirmedSnore && !eventActive) {
 
                     eventActive = true
                     snoreCount++
+                    newEvent = true
+
+                    lastSnoreTime = now
 
                     if (
-                        saveAudio &&
-                        prefs.getBoolean("save_audio", false) &&
+                        recordingEnabled &&
                         savedCount < 100 &&
                         storage.getRecordings().size < 300
                     ) {
@@ -303,16 +361,11 @@ class SnoreService : Service() {
                             }
 
                             storage.save(clip)
-
                             savedCount++
 
                         } catch (_: Exception) {
                         }
                     }
-
-                    prefs.edit()
-                        .putLong("last_snore_time", now)
-                        .apply()
                 }
 
                 val displayLabel = when {
@@ -324,15 +377,33 @@ class SnoreService : Service() {
                         "Horlama suphesi"
 
                     else ->
-                        result.label
+                        detectedLabel
                 }
 
-                prefs.edit()
-                    .putInt("audio_level", rms.toInt())
-                    .putInt("snore_count", snoreCount)
-                    .putFloat("snore_score", result.snoreScore)
-                    .putString("detected_sound", displayLabel)
-                    .apply()
+                val updateInterval =
+                    if (powerManager.isInteractive) {
+                        1000L
+                    } else {
+                        5000L
+                    }
+
+                if (
+                    newEvent ||
+                    now - lastUiUpdate >= updateInterval
+                ) {
+
+                    prefs.edit()
+                        .putInt("audio_level", rms.toInt())
+                        .putInt("snore_count", snoreCount)
+                        .putFloat("snore_score", snoreScore)
+                        .putString("detected_sound", displayLabel)
+                        .putLong("last_snore_time", lastSnoreTime)
+                        .putInt("total_frames", totalFrames)
+                        .putInt("analyzed_frames", analyzedFrames)
+                        .apply()
+
+                    lastUiUpdate = now
+                }
             }
 
         } catch (e: Exception) {
@@ -351,6 +422,7 @@ class SnoreService : Service() {
             runCatching { detector?.close() }
 
             recentAudio.clear()
+            recentHits.clear()
 
             val end = System.currentTimeMillis()
 
@@ -375,7 +447,6 @@ class SnoreService : Service() {
             for (i in 0 until minOf(history.length(), 99)) {
 
                 history.optJSONObject(i)?.let {
-
                     updated.put(it)
                 }
             }
@@ -384,6 +455,9 @@ class SnoreService : Service() {
                 .putString("history", updated.toString())
                 .putBoolean("tracking", false)
                 .putLong("end_time", end)
+                .putInt("snore_count", snoreCount)
+                .putInt("total_frames", totalFrames)
+                .putInt("analyzed_frames", analyzedFrames)
                 .apply()
 
             running = false
@@ -399,7 +473,6 @@ class SnoreService : Service() {
         sessionActive = false
 
         wakeLock?.let {
-
             if (it.isHeld) it.release()
         }
 
