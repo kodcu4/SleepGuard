@@ -55,6 +55,7 @@ class SnoreService : Service() {
         if (checkSelfPermission(
                 Manifest.permission.RECORD_AUDIO
             ) != PackageManager.PERMISSION_GRANTED) {
+
             stopSelf()
             return START_NOT_STICKY
         }
@@ -71,25 +72,29 @@ class SnoreService : Service() {
 
         channel.enableVibration(false)
         channel.setSound(null, null)
+
         manager.createNotificationChannel(channel)
 
         val notification = Notification.Builder(
             this, "sleep_tracking"
         )
             .setContentTitle("SleepGuard")
-            .setContentText("Yapay zeka ses analizi aktif")
+            .setContentText("Gelismis ses analizi aktif")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
 
         if (Build.VERSION.SDK_INT >= 30) {
+
             startForeground(
                 100,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             )
+
         } else {
+
             startForeground(100, notification)
         }
 
@@ -131,16 +136,24 @@ class SnoreService : Service() {
             "save_audio", false
         )
 
-        val threshold = prefs.getFloat(
-            "threshold", 0.80f
-        ).coerceIn(0.60f, 0.95f)
+        val threshold = when {
+
+            prefs.getFloat("threshold", 0.80f) <= 0.60f ->
+                0.25f
+
+            prefs.getFloat("threshold", 0.80f) >= 0.90f ->
+                0.65f
+
+            else -> 0.45f
+        }
 
         val storage = SnoreRecorder(this)
-        val candidate = ShortArray(sampleRate * 3)
 
-        var savedCount = 0
+        val recentHits = ArrayDeque<Boolean>()
+        val recentAudio = ArrayDeque<ShortArray>()
+
         var snoreCount = 0
-        var consecutive = 0
+        var savedCount = 0
         var quietFrames = 0
         var eventActive = false
 
@@ -211,6 +224,7 @@ class SnoreService : Service() {
                 var sum = 0.0
 
                 for (sample in samples) {
+
                     sum += sample.toDouble() * sample
                 }
 
@@ -218,39 +232,52 @@ class SnoreService : Service() {
 
                 val now = System.currentTimeMillis()
 
-                val isSnoring =
-                    result.snoreScore >= threshold &&
-                    result.label.equals(
-                        "Snoring",
-                        ignoreCase = true
-                    )
+                val possibleSnore =
+                    result.snoreScore >= threshold
 
-                if (isSnoring) {
+                recentHits.addLast(possibleSnore)
 
-                    if (saveAudio && consecutive < 3) {
-                        samples.copyInto(
-                            candidate,
-                            consecutive * sampleRate
-                        )
+                while (recentHits.size > 5) {
+                    recentHits.removeFirst()
+                }
+
+                if (saveAudio) {
+
+                    recentAudio.addLast(samples.copyOf())
+
+                    while (recentAudio.size > 5) {
+                        recentAudio.removeFirst()
                     }
+                }
 
-                    consecutive++
+                val hits = recentHits.count { it }
+
+                val strongSnore =
+                    result.snoreScore >= 0.85f
+
+                val confirmedSnore =
+                    possibleSnore &&
+                    (hits >= 2 || strongSnore)
+
+                if (possibleSnore) {
+
                     quietFrames = 0
 
                 } else {
 
-                    consecutive = 0
                     quietFrames++
 
-                    if (quietFrames >= 3) {
+                    if (quietFrames >= 5) {
+
                         eventActive = false
+                        recentHits.clear()
                     }
                 }
 
-                if (consecutive >= 3 && !eventActive) {
+                if (confirmedSnore && !eventActive) {
 
-                    snoreCount++
                     eventActive = true
+                    snoreCount++
 
                     if (
                         saveAudio &&
@@ -260,8 +287,25 @@ class SnoreService : Service() {
                     ) {
 
                         try {
-                            storage.save(candidate)
+
+                            val frames = recentAudio.toList()
+
+                            val clip = ShortArray(
+                                frames.size * sampleRate
+                            )
+
+                            frames.forEachIndexed { index, frame ->
+
+                                frame.copyInto(
+                                    clip,
+                                    index * sampleRate
+                                )
+                            }
+
+                            storage.save(clip)
+
                             savedCount++
+
                         } catch (_: Exception) {
                         }
                     }
@@ -271,11 +315,23 @@ class SnoreService : Service() {
                         .apply()
                 }
 
+                val displayLabel = when {
+
+                    confirmedSnore ->
+                        "Olasi horlama"
+
+                    possibleSnore ->
+                        "Horlama suphesi"
+
+                    else ->
+                        result.label
+                }
+
                 prefs.edit()
                     .putInt("audio_level", rms.toInt())
                     .putInt("snore_count", snoreCount)
                     .putFloat("snore_score", result.snoreScore)
-                    .putString("detected_sound", result.label)
+                    .putString("detected_sound", displayLabel)
                     .apply()
             }
 
@@ -294,12 +350,16 @@ class SnoreService : Service() {
             runCatching { recorder?.release() }
             runCatching { detector?.close() }
 
+            recentAudio.clear()
+
             val end = System.currentTimeMillis()
 
             val history = runCatching {
+
                 JSONArray(
                     prefs.getString("history", "[]") ?: "[]"
                 )
+
             }.getOrDefault(JSONArray())
 
             val updated = JSONArray()
@@ -313,7 +373,9 @@ class SnoreService : Service() {
             )
 
             for (i in 0 until minOf(history.length(), 99)) {
+
                 history.optJSONObject(i)?.let {
+
                     updated.put(it)
                 }
             }
@@ -337,6 +399,7 @@ class SnoreService : Service() {
         sessionActive = false
 
         wakeLock?.let {
+
             if (it.isHeld) it.release()
         }
 
