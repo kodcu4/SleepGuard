@@ -1,4 +1,3 @@
-
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
@@ -30,6 +29,10 @@
             android:name=".SnoreService"
             android:exported="false"
             android:foregroundServiceType="microphone"/>
+
+        <receiver
+            android:name=".WatchReceiver"
+            android:exported="false"/>
 
     </application>
 
