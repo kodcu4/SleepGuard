@@ -61,7 +61,7 @@ class SnoreService : Service() {
             this, "sleep_tracking"
         )
             .setContentTitle("SleepGuard")
-            .setContentText("Ses analizi çalışıyor")
+            .setContentText("Yapay zekâ ses analizi aktif")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -110,14 +110,17 @@ class SnoreService : Service() {
 
         var snoreCount = 0
         var consecutive = 0
-        var lastSnore = 0L
+        var eventActive = false
+        var quietFrames = 0
 
         prefs.edit()
             .putBoolean("tracking", true)
             .putLong("start_time", System.currentTimeMillis())
             .putInt("snore_count", 0)
+            .putInt("audio_level", 0)
             .putFloat("snore_score", 0f)
-            .putString("detected_sound", "Hazirlaniyor")
+            .putLong("last_snore_time", 0L)
+            .putString("detected_sound", "Hazırlanıyor")
             .apply()
 
         try {
@@ -140,7 +143,10 @@ class SnoreService : Service() {
                 maxOf(minBuffer, sampleRate * 4)
             )
 
-            check(recorder.state == AudioRecord.STATE_INITIALIZED)
+            check(
+                recorder.state ==
+                    AudioRecord.STATE_INITIALIZED
+            )
 
             val samples = ShortArray(sampleRate)
 
@@ -160,7 +166,7 @@ class SnoreService : Service() {
 
                     if (read <= 0) {
                         throw IllegalStateException(
-                            "Mikrofon okuma hatasi: $read"
+                            "Mikrofon okuma hatası: $read"
                         )
                     }
 
@@ -178,20 +184,27 @@ class SnoreService : Service() {
                 }
 
                 val rms = sqrt(sum / samples.size)
-
                 val now = System.currentTimeMillis()
 
                 if (result.isSnoring) {
+
                     consecutive++
+                    quietFrames = 0
+
                 } else {
+
                     consecutive = 0
+                    quietFrames++
+
+                    if (quietFrames >= 3) {
+                        eventActive = false
+                    }
                 }
 
-                if (consecutive >= 2 &&
-                    now - lastSnore >= 10000L) {
+                if (consecutive >= 3 && !eventActive) {
 
                     snoreCount++
-                    lastSnore = now
+                    eventActive = true
 
                     prefs.edit()
                         .putLong("last_snore_time", now)
