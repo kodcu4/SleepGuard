@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "com.sleepguard.app"
-        minSdk = 26
+        minSdk = 28
         targetSdk = 35
         versionCode = 2
         versionName = "2.0"
