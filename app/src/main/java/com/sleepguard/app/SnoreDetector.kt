@@ -68,7 +68,10 @@ class SnoreDetector(context: Context) : AutoCloseable {
             label = best?.categoryName() ?: "Unknown",
             confidence = best?.score() ?: 0f,
             snoreScore = snoreScore,
-            isSnoring = snoreScore >= 0.60f
+            isSnoring = snoreScore >= 0.80f &&
+    best?.categoryName()?.equals(
+        "Snoring", ignoreCase = true
+    ) == true
         )
     }
 
