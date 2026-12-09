@@ -2,12 +2,7 @@
 package com.sleepguard.app
 
 import android.Manifest
-import android.app.Activity
-import android.app.AlertDialog
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
+import android.app.*
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -15,10 +10,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
 import android.media.MediaPlayer
-import android.os.Build
-import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
+import android.os.*
 import android.view.Gravity
 import android.widget.*
 import org.json.JSONArray
@@ -33,6 +25,7 @@ class MainActivity : Activity() {
     private lateinit var count: TextView
     private lateinit var score: TextView
     private lateinit var duration: TextView
+    private lateinit var watchStatus: TextView
     private lateinit var level: ProgressBar
     private lateinit var recordingSwitch: CheckBox
     private lateinit var sensitivity: Spinner
@@ -90,7 +83,7 @@ class MainActivity : Activity() {
         )
 
         root.addView(
-            text("Sürüm 3.0 • YAMNet AI", 14, "#A99AFF")
+            text("Sürüm 3.1 • YAMNet AI", 14, "#A99AFF")
         )
 
         status = text("Takip kapalı", 19, "#41D9C4")
@@ -158,7 +151,6 @@ class MainActivity : Activity() {
             button("■ TAKİBİ DURDUR", "#26334A") {
 
                 if (SnoreService.sessionActive) {
-
                     startService(
                         Intent(this, SnoreService::class.java)
                             .setAction("stop")
@@ -172,6 +164,14 @@ class MainActivity : Activity() {
                 testNotification()
             }
         )
+
+        watchStatus = text(
+            "Saat testi bekleniyor",
+            15,
+            "#41D9C4"
+        )
+
+        root.addView(watchStatus)
 
         root.addView(
             text("ALGILAMA HASSASİYETİ", 15, "#A0ADC4")
@@ -216,6 +216,7 @@ class MainActivity : Activity() {
                     position: Int,
                     id: Long
                 ) {
+
                     val thresholds = listOf(
                         0.60f, 0.80f, 0.90f
                     )
@@ -417,8 +418,10 @@ class MainActivity : Activity() {
             (prefs.getFloat("snore_score", 0f) * 100).toInt()
 
         level.progress = if (active) {
+
             (prefs.getInt("audio_level", 0) / 50)
                 .coerceIn(0, 100)
+
         } else {
             0
         }
@@ -432,7 +435,8 @@ class MainActivity : Activity() {
         }
 
         val seconds = if (start > 0) {
-            ((end - start) / 1000).coerceAtLeast(0)
+            ((end - start) / 1000)
+                .coerceAtLeast(0)
         } else {
             0L
         }
@@ -443,6 +447,26 @@ class MainActivity : Activity() {
             (seconds / 60) % 60,
             seconds % 60
         )
+
+        val lastTest = prefs.getLong(
+            "last_watch_test", 0L
+        )
+
+        val lastAck = prefs.getLong(
+            "last_watch_ack", 0L
+        )
+
+        watchStatus.text = when {
+
+            lastTest == 0L ->
+                "Saat testi bekleniyor"
+
+            lastAck >= lastTest ->
+                "✓ Bildirim kapatma/onay algılandı"
+
+            else ->
+                "Bildirim gönderildi • Onay bekleniyor"
+        }
     }
 
     private fun testNotification() {
@@ -500,6 +524,15 @@ class MainActivity : Activity() {
                 PendingIntent.FLAG_IMMUTABLE
         )
 
+        val dismissIntent = PendingIntent.getBroadcast(
+            this,
+            21,
+            Intent(this, WatchReceiver::class.java)
+                .setAction("SLEEPGUARD_DISMISSED"),
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE
+        )
+
         val action = Notification.Action.Builder(
             Icon.createWithResource(
                 this,
@@ -510,7 +543,8 @@ class MainActivity : Activity() {
         ).build()
 
         val notification = Notification.Builder(
-            this, "watch_test"
+            this,
+            "watch_test"
         )
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("SleepGuard")
@@ -518,9 +552,21 @@ class MainActivity : Activity() {
             .setContentIntent(acknowledge)
             .addAction(action)
             .setAutoCancel(true)
+            .setDeleteIntent(dismissIntent)
             .build()
 
+        prefs.edit()
+            .putLong(
+                "last_watch_test",
+                System.currentTimeMillis()
+            )
+            .putLong("last_watch_ack", 0L)
+            .apply()
+
         manager.notify(200, notification)
+
+        watchStatus.text =
+            "Bildirim gönderildi • Onay bekleniyor"
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -536,9 +582,18 @@ class MainActivity : Activity() {
                 "ack_test", false
             ) == true) {
 
+            prefs.edit()
+                .putLong(
+                    "last_watch_ack",
+                    System.currentTimeMillis()
+                )
+                .apply()
+
             getSystemService(
                 NotificationManager::class.java
             ).cancel(200)
+
+            watchStatus.text = "✓ Test onayı alındı"
 
             Toast.makeText(
                 this,
@@ -598,7 +653,10 @@ class MainActivity : Activity() {
                 AlertDialog.Builder(this)
                     .setMessage("Takip geçmişi silinsin mi?")
                     .setPositiveButton("Sil") { _, _ ->
-                        prefs.edit().remove("history").apply()
+
+                        prefs.edit()
+                            .remove("history")
+                            .apply()
                     }
                     .setNegativeButton("Vazgeç", null)
                     .show()
@@ -628,7 +686,9 @@ class MainActivity : Activity() {
         )
 
         val names = files.map {
+
             format.format(Date(it.lastModified()))
+
         }.toTypedArray()
 
         AlertDialog.Builder(this)
@@ -695,6 +755,7 @@ class MainActivity : Activity() {
                                 AlertDialog.Builder(this)
                                     .setMessage("Kayıt silinsin mi?")
                                     .setPositiveButton("Sil") { _, _ ->
+
                                         storage.deleteRecording(file)
                                         showRecordings()
                                     }
@@ -754,16 +815,20 @@ class MainActivity : Activity() {
                 -1,
                 dp(54)
             ).apply {
+
                 setMargins(0, dp(7), 0, dp(7))
             }
 
             setOnClickListener {
+
                 action()
             }
         }
     }
 
-    private fun rounded(color: String): GradientDrawable {
+    private fun rounded(
+        color: String
+    ): GradientDrawable {
 
         return GradientDrawable().apply {
 
@@ -791,6 +856,7 @@ class MainActivity : Activity() {
     override fun onPause() {
 
         handler.removeCallbacks(refresh)
+
         stopPlayback()
 
         super.onPause()
