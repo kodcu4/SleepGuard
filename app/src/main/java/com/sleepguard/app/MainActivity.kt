@@ -3,20 +3,28 @@ package com.sleepguard.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Icon
+import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.widget.*
+import org.json.JSONArray
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : Activity() {
 
@@ -26,6 +34,10 @@ class MainActivity : Activity() {
     private lateinit var score: TextView
     private lateinit var duration: TextView
     private lateinit var level: ProgressBar
+    private lateinit var recordingSwitch: CheckBox
+    private lateinit var sensitivity: Spinner
+
+    private var player: MediaPlayer? = null
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -47,13 +59,10 @@ class MainActivity : Activity() {
         window.statusBarColor = Color.parseColor("#0D1425")
         window.navigationBarColor = Color.parseColor("#0D1425")
 
-        val scroll = ScrollView(this)
-
-        scroll.setBackgroundColor(
-            Color.parseColor("#0D1425")
-        )
-
-        scroll.fitsSystemWindows = true
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#0D1425"))
+            fitsSystemWindows = true
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -66,9 +75,7 @@ class MainActivity : Activity() {
         val logo = ImageView(this).apply {
             setImageResource(R.drawable.sleepguard_logo)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "SleepGuard logosu"
-            background = rounded("#0D1425")
-            clipToOutline = true
+            contentDescription = "SleepGuard"
         }
 
         root.addView(
@@ -76,23 +83,17 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(dp(100), dp(100))
         )
 
-        root.addView(
-            text("SleepGuard", 34, "#FFFFFF")
-        )
+        root.addView(text("SleepGuard", 34, "#FFFFFF"))
 
         root.addView(
-            text("Akıllı horlama ve uyku takibi",
-                16, "#A0ADC4")
+            text("Akıllı horlama ve uyku takibi", 16, "#A0ADC4")
         )
 
         root.addView(
-            text("YAMNet • Yapay zekâ", 13, "#A99AFF")
+            text("Sürüm 3.0 • YAMNet AI", 14, "#A99AFF")
         )
 
-        status = text(
-            "Takip başlatılmadı", 19, "#41D9C4"
-        )
-
+        status = text("Takip kapalı", 19, "#41D9C4")
         root.addView(status)
 
         val panel = LinearLayout(this).apply {
@@ -127,16 +128,10 @@ class MainActivity : Activity() {
         sound = text("Bekleniyor", 26, "#41D9C4")
         panel.addView(sound)
 
-        count = text(
-            "Horlama algılaması: 0", 23, "#FFFFFF"
-        )
-
+        count = text("Olası horlama: 0", 23, "#FFFFFF")
         panel.addView(count)
 
-        score = text(
-            "Horlama model puanı: %0", 17, "#A99AFF"
-        )
-
+        score = text("Model puanı: %0", 17, "#A99AFF")
         panel.addView(score)
 
         panel.addView(
@@ -144,7 +139,6 @@ class MainActivity : Activity() {
         )
 
         duration = text("00:00:00", 30, "#FFFFFF")
-
         panel.addView(duration)
 
         root.addView(
@@ -163,11 +157,13 @@ class MainActivity : Activity() {
         root.addView(
             button("■ TAKİBİ DURDUR", "#26334A") {
 
-                stopService(
-                    Intent(this, SnoreService::class.java)
-                )
+                if (SnoreService.sessionActive) {
 
-                status.text = "Takip durduruluyor"
+                    startService(
+                        Intent(this, SnoreService::class.java)
+                            .setAction("stop")
+                    )
+                }
             }
         )
 
@@ -178,23 +174,146 @@ class MainActivity : Activity() {
         )
 
         root.addView(
+            text("ALGILAMA HASSASİYETİ", 15, "#A0ADC4")
+        )
+
+        sensitivity = Spinner(this)
+
+        val adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            listOf(
+                "Hassas (%60)",
+                "Normal (%80)",
+                "Daha seçici (%90)"
+            )
+        )
+
+        adapter.setDropDownViewResource(
+            android.R.layout.simple_spinner_dropdown_item
+        )
+
+        sensitivity.adapter = adapter
+
+        sensitivity.setSelection(
+            when (prefs.getFloat("threshold", 0.80f)) {
+                0.60f -> 0
+                0.90f -> 2
+                else -> 1
+            }
+        )
+
+        sensitivity.onItemSelectedListener =
+            object : AdapterView.OnItemSelectedListener {
+
+                override fun onNothingSelected(
+                    parent: AdapterView<*>?
+                ) {}
+
+                override fun onItemSelected(
+                    parent: AdapterView<*>?,
+                    view: android.view.View?,
+                    position: Int,
+                    id: Long
+                ) {
+                    val thresholds = listOf(
+                        0.60f, 0.80f, 0.90f
+                    )
+
+                    prefs.edit()
+                        .putFloat(
+                            "threshold",
+                            thresholds[position]
+                        )
+                        .apply()
+                }
+            }
+
+        root.addView(
+            sensitivity,
+            LinearLayout.LayoutParams(-1, dp(54))
+        )
+
+        recordingSwitch = CheckBox(this).apply {
+
+            text = "Olası horlama seslerini kaydet"
+            setTextColor(Color.WHITE)
+
+            isChecked = prefs.getBoolean(
+                "save_audio", false
+            )
+
+            setOnCheckedChangeListener { _, enabled ->
+
+                if (enabled) {
+
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Ses kaydı izni")
+                        .setMessage(
+                            "3 saniyelik kayıtlar telefonda saklanır. Odadaki herkesin izni olmalıdır."
+                        )
+                        .setPositiveButton("Kabul ediyorum") { _, _ ->
+                            prefs.edit()
+                                .putBoolean("save_audio", true)
+                                .apply()
+                        }
+                        .setNegativeButton("Vazgeç") { _, _ ->
+                            isChecked = false
+                        }
+                        .setOnCancelListener {
+                            isChecked = false
+                        }
+                        .show()
+
+                } else {
+
+                    prefs.edit()
+                        .putBoolean("save_audio", false)
+                        .apply()
+                }
+            }
+        }
+
+        root.addView(recordingSwitch)
+
+        root.addView(
+            button("🎙 SES KAYITLARI", "#26334A") {
+                showRecordings()
+            }
+        )
+
+        root.addView(
+            button("📊 TAKİP GEÇMİŞİ", "#26334A") {
+                showHistory()
+            }
+        )
+
+        root.addView(
             text(
                 "Gece otomatik uyarıları kapalı",
-                13, "#41D9C4"
+                13,
+                "#41D9C4"
             )
         )
 
         root.addView(
             text(
                 "Deneysel ses analizi. Tıbbi tanı aracı değildir.",
-                12, "#8492A8"
+                12,
+                "#8492A8"
             )
         )
 
         setContentView(scroll)
+
+        handleTestAck(intent)
     }
 
     private fun startTracking() {
+
+        if (SnoreService.sessionActive) return
+
+        stopPlayback()
 
         val permissions = mutableListOf<String>()
 
@@ -220,7 +339,8 @@ class MainActivity : Activity() {
         if (permissions.isNotEmpty()) {
 
             requestPermissions(
-                permissions.toTypedArray(), 10
+                permissions.toTypedArray(),
+                10
             )
 
             return
@@ -240,7 +360,9 @@ class MainActivity : Activity() {
     ) {
 
         super.onRequestPermissionsResult(
-            requestCode, permissions, grantResults
+            requestCode,
+            permissions,
+            grantResults
         )
 
         if (grantResults.isNotEmpty() &&
@@ -257,10 +379,14 @@ class MainActivity : Activity() {
 
     private fun updateScreen() {
 
-        val active = prefs.getBoolean("tracking", false)
+        val active = SnoreService.sessionActive
 
-        val detected =
-            prefs.getString("detected_sound", "") ?: ""
+        sensitivity.isEnabled = !active
+        recordingSwitch.isEnabled = !active
+
+        val detected = prefs.getString(
+            "detected_sound", ""
+        ) ?: ""
 
         status.text = when {
             detected.startsWith("Hata:") -> "Analiz hatası"
@@ -268,7 +394,7 @@ class MainActivity : Activity() {
             else -> "Takip kapalı"
         }
 
-        val label = when (detected.lowercase()) {
+        sound.text = when (detected.lowercase()) {
 
             "snoring" -> "Horlama"
             "speech" -> "Konuşma"
@@ -279,31 +405,20 @@ class MainActivity : Activity() {
             "noise" -> "Ortam gürültüsü"
             "sneeze" -> "Hapşırma"
             "laugh" -> "Gülme"
-            "sniff" -> "Burun çekme"
-            "wind" -> "Rüzgâr"
             "" -> "Bekleniyor"
 
             else -> detected
         }
 
-        sound.text = label
-
-        count.text =
-            "Horlama algılaması: " +
+        count.text = "Olası horlama: " +
             prefs.getInt("snore_count", 0)
 
-        val confidence =
-            prefs.getFloat("snore_score", 0f)
-
-        score.text =
-            "Horlama model puanı: %" +
-            (confidence * 100).toInt()
+        score.text = "Model puanı: %" +
+            (prefs.getFloat("snore_score", 0f) * 100).toInt()
 
         level.progress = if (active) {
-
             (prefs.getInt("audio_level", 0) / 50)
                 .coerceIn(0, 100)
-
         } else {
             0
         }
@@ -317,10 +432,7 @@ class MainActivity : Activity() {
         }
 
         val seconds = if (start > 0) {
-
-            ((end - start) / 1000)
-                .coerceAtLeast(0)
-
+            ((end - start) / 1000).coerceAtLeast(0)
         } else {
             0L
         }
@@ -334,6 +446,17 @@ class MainActivity : Activity() {
     }
 
     private fun testNotification() {
+
+        if (SnoreService.sessionActive) {
+
+            Toast.makeText(
+                this,
+                "Testten önce takibi durdur.",
+                Toast.LENGTH_SHORT
+            ).show()
+
+            return
+        }
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(
@@ -367,20 +490,229 @@ class MainActivity : Activity() {
 
         manager.createNotificationChannel(channel)
 
+        val acknowledge = PendingIntent.getActivity(
+            this,
+            20,
+            Intent(this, MainActivity::class.java)
+                .putExtra("ack_test", true)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val action = Notification.Action.Builder(
+            Icon.createWithResource(
+                this,
+                android.R.drawable.ic_menu_send
+            ),
+            "Tamam",
+            acknowledge
+        ).build()
+
         val notification = Notification.Builder(
             this, "watch_test"
         )
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("SleepGuard")
             .setContentText("Akıllı saat bildirim testi")
+            .setContentIntent(acknowledge)
+            .addAction(action)
             .setAutoCancel(true)
             .build()
 
-        manager.notify(
-            (System.currentTimeMillis() % Int.MAX_VALUE)
-                .toInt(),
-            notification
+        manager.notify(200, notification)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+
+        super.onNewIntent(intent)
+
+        handleTestAck(intent)
+    }
+
+    private fun handleTestAck(intent: Intent?) {
+
+        if (intent?.getBooleanExtra(
+                "ack_test", false
+            ) == true) {
+
+            getSystemService(
+                NotificationManager::class.java
+            ).cancel(200)
+
+            Toast.makeText(
+                this,
+                "Test onayı alındı",
+                Toast.LENGTH_SHORT
+            ).show()
+
+            intent.removeExtra("ack_test")
+        }
+    }
+
+    private fun showHistory() {
+
+        val history = runCatching {
+
+            JSONArray(
+                prefs.getString("history", "[]") ?: "[]"
+            )
+
+        }.getOrDefault(JSONArray())
+
+        val format = SimpleDateFormat(
+            "dd.MM.yyyy HH:mm",
+            Locale.getDefault()
         )
+
+        val rows = (0 until history.length())
+            .mapNotNull { i ->
+
+                history.optJSONObject(i)?.let {
+
+                    val minutes = (
+                        (it.optLong("end") -
+                         it.optLong("start")) / 60000
+                    ).coerceAtLeast(0)
+
+                    "${format.format(Date(it.optLong("start")))}" +
+                    "\nTakip: $minutes dakika" +
+                    "\nOlası horlama: ${it.optInt("count")}" +
+                    "\nSes kaydı: ${it.optInt("clips")}"
+                }
+            }
+
+        AlertDialog.Builder(this)
+            .setTitle("Takip geçmişi")
+            .setItems(
+                if (rows.isEmpty()) {
+                    arrayOf("Henüz kayıt yok")
+                } else {
+                    rows.toTypedArray()
+                },
+                null
+            )
+            .setNegativeButton("Kapat", null)
+            .setNeutralButton("Geçmişi sil") { _, _ ->
+
+                AlertDialog.Builder(this)
+                    .setMessage("Takip geçmişi silinsin mi?")
+                    .setPositiveButton("Sil") { _, _ ->
+                        prefs.edit().remove("history").apply()
+                    }
+                    .setNegativeButton("Vazgeç", null)
+                    .show()
+            }
+            .show()
+    }
+
+    private fun showRecordings() {
+
+        val storage = SnoreRecorder(this)
+        val files = storage.getRecordings()
+
+        if (files.isEmpty()) {
+
+            AlertDialog.Builder(this)
+                .setTitle("Ses kayıtları")
+                .setMessage("Henüz ses kaydı bulunmuyor.")
+                .setPositiveButton("Tamam", null)
+                .show()
+
+            return
+        }
+
+        val format = SimpleDateFormat(
+            "dd.MM.yyyy HH:mm:ss",
+            Locale.getDefault()
+        )
+
+        val names = files.map {
+            format.format(Date(it.lastModified()))
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Ses kayıtları")
+            .setItems(names) { _, index ->
+
+                val file = files[index]
+
+                AlertDialog.Builder(this)
+                    .setTitle(names[index])
+                    .setItems(
+                        arrayOf("Dinle", "Durdur", "Sil")
+                    ) { _, action ->
+
+                        stopPlayback()
+
+                        when (action) {
+
+                            0 -> {
+
+                                if (SnoreService.sessionActive) {
+
+                                    Toast.makeText(
+                                        this,
+                                        "Önce takibi durdur.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+
+                                } else {
+
+                                    runCatching {
+
+                                        MediaPlayer()
+                                            .also { player = it }
+                                            .apply {
+
+                                                setDataSource(
+                                                    file.absolutePath
+                                                )
+
+                                                setOnCompletionListener {
+                                                    stopPlayback()
+                                                }
+
+                                                prepare()
+                                                start()
+                                            }
+
+                                    }.onFailure {
+
+                                        stopPlayback()
+
+                                        Toast.makeText(
+                                            this,
+                                            "Kayıt açılamadı",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            }
+
+                            2 -> {
+
+                                AlertDialog.Builder(this)
+                                    .setMessage("Kayıt silinsin mi?")
+                                    .setPositiveButton("Sil") { _, _ ->
+                                        storage.deleteRecording(file)
+                                        showRecordings()
+                                    }
+                                    .setNegativeButton("Vazgeç", null)
+                                    .show()
+                            }
+                        }
+                    }
+                    .show()
+            }
+            .setNegativeButton("Kapat", null)
+            .show()
+    }
+
+    private fun stopPlayback() {
+
+        player?.release()
+        player = null
     }
 
     private fun text(
@@ -394,9 +726,7 @@ class MainActivity : Activity() {
             text = value
             textSize = size.toFloat()
 
-            setTextColor(
-                Color.parseColor(color)
-            )
+            setTextColor(Color.parseColor(color))
 
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
@@ -420,13 +750,12 @@ class MainActivity : Activity() {
 
             background = rounded(color)
 
-            layoutParams =
-                LinearLayout.LayoutParams(
-                    -1, dp(54)
-                ).apply {
-
-                    setMargins(0, dp(7), 0, dp(7))
-                }
+            layoutParams = LinearLayout.LayoutParams(
+                -1,
+                dp(54)
+            ).apply {
+                setMargins(0, dp(7), 0, dp(7))
+            }
 
             setOnClickListener {
                 action()
@@ -434,9 +763,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun rounded(
-        color: String
-    ): GradientDrawable {
+    private fun rounded(color: String): GradientDrawable {
 
         return GradientDrawable().apply {
 
@@ -454,13 +781,18 @@ class MainActivity : Activity() {
     }
 
     override fun onResume() {
+
         super.onResume()
+
         handler.removeCallbacks(refresh)
         handler.post(refresh)
     }
 
     override fun onPause() {
+
         handler.removeCallbacks(refresh)
+        stopPlayback()
+
         super.onPause()
     }
 }
