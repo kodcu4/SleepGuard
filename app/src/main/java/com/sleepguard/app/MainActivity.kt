@@ -41,44 +41,74 @@ class MainActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+
         super.onCreate(savedInstanceState)
 
         window.statusBarColor = Color.parseColor("#0D1425")
         window.navigationBarColor = Color.parseColor("#0D1425")
 
         val scroll = ScrollView(this)
-        scroll.setBackgroundColor(Color.parseColor("#0D1425"))
+
+        scroll.setBackgroundColor(
+            Color.parseColor("#0D1425")
+        )
+
+        scroll.fitsSystemWindows = true
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(22), dp(28), dp(22), dp(28))
+            setPadding(dp(22), dp(20), dp(22), dp(28))
         }
 
         scroll.addView(root)
 
-        root.addView(text("🌙 SleepGuard", 32, "#FFFFFF"))
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.sleepguard_logo)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "SleepGuard logosu"
+            background = rounded("#0D1425")
+            clipToOutline = true
+        }
 
         root.addView(
-            text("Akıllı horlama ve uyku takibi", 16, "#A0ADC4")
+            logo,
+            LinearLayout.LayoutParams(dp(100), dp(100))
         )
 
-        root.addView(text("Sürüm 2.0 • YAMNet AI", 13, "#A99AFF"))
+        root.addView(
+            text("SleepGuard", 34, "#FFFFFF")
+        )
 
-        status = text("Takip başlatılmadı", 19, "#41D9C4")
+        root.addView(
+            text("Akıllı horlama ve uyku takibi",
+                16, "#A0ADC4")
+        )
+
+        root.addView(
+            text("YAMNet • Yapay zekâ", 13, "#A99AFF")
+        )
+
+        status = text(
+            "Takip başlatılmadı", 19, "#41D9C4"
+        )
+
         root.addView(status)
 
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             background = rounded("#18243A")
-            setPadding(dp(18), dp(18), dp(18), dp(18))
+            setPadding(dp(18), dp(15), dp(18), dp(15))
         }
 
-        panel.addView(text("CANLI SES ANALİZİ", 15, "#A0ADC4"))
+        panel.addView(
+            text("CANLI SES ANALİZİ", 15, "#A0ADC4")
+        )
 
         level = ProgressBar(
-            this, null,
+            this,
+            null,
             android.R.attr.progressBarStyleHorizontal
         )
 
@@ -97,19 +127,30 @@ class MainActivity : Activity() {
         sound = text("Bekleniyor", 26, "#41D9C4")
         panel.addView(sound)
 
-        count = text("Horlama algılaması: 0", 23, "#FFFFFF")
+        count = text(
+            "Horlama algılaması: 0", 23, "#FFFFFF"
+        )
+
         panel.addView(count)
 
-        score = text("Model puanı: %0", 19, "#A99AFF")
+        score = text(
+            "Horlama model puanı: %0", 17, "#A99AFF"
+        )
+
         panel.addView(score)
 
-        duration = text("00:00:00", 28, "#FFFFFF")
+        panel.addView(
+            text("TAKİP SÜRESİ", 12, "#A0ADC4")
+        )
+
+        duration = text("00:00:00", 30, "#FFFFFF")
+
         panel.addView(duration)
 
         root.addView(
             panel,
             LinearLayout.LayoutParams(-1, -2).apply {
-                setMargins(0, dp(20), 0, dp(20))
+                setMargins(0, dp(16), 0, dp(16))
             }
         )
 
@@ -121,9 +162,11 @@ class MainActivity : Activity() {
 
         root.addView(
             button("■ TAKİBİ DURDUR", "#26334A") {
+
                 stopService(
                     Intent(this, SnoreService::class.java)
                 )
+
                 status.text = "Takip durduruluyor"
             }
         )
@@ -136,9 +179,15 @@ class MainActivity : Activity() {
 
         root.addView(
             text(
-                "Deneysel ses analizi • Tıbbi tanı aracı değildir",
-                12,
-                "#8492A8"
+                "Gece otomatik uyarıları kapalı",
+                13, "#41D9C4"
+            )
+        )
+
+        root.addView(
+            text(
+                "Deneysel ses analizi. Tıbbi tanı aracı değildir.",
+                12, "#8492A8"
             )
         )
 
@@ -149,19 +198,31 @@ class MainActivity : Activity() {
 
         val permissions = mutableListOf<String>()
 
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED) {
-            permissions.add(Manifest.permission.RECORD_AUDIO)
+        if (checkSelfPermission(
+                Manifest.permission.RECORD_AUDIO
+            ) != PackageManager.PERMISSION_GRANTED) {
+
+            permissions.add(
+                Manifest.permission.RECORD_AUDIO
+            )
         }
 
         if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED) {
-            permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+            checkSelfPermission(
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED) {
+
+            permissions.add(
+                Manifest.permission.POST_NOTIFICATIONS
+            )
         }
 
         if (permissions.isNotEmpty()) {
-            requestPermissions(permissions.toTypedArray(), 10)
+
+            requestPermissions(
+                permissions.toTypedArray(), 10
+            )
+
             return
         }
 
@@ -177,23 +238,29 @@ class MainActivity : Activity() {
         permissions: Array<out String>,
         grantResults: IntArray
     ) {
+
         super.onRequestPermissionsResult(
             requestCode, permissions, grantResults
         )
 
-        if (requestCode == 10 &&
-            grantResults.isNotEmpty() &&
+        if (grantResults.isNotEmpty() &&
             grantResults.all {
                 it == PackageManager.PERMISSION_GRANTED
             }) {
-            startTracking()
+
+            when (requestCode) {
+                10 -> startTracking()
+                11 -> testNotification()
+            }
         }
     }
 
     private fun updateScreen() {
 
         val active = prefs.getBoolean("tracking", false)
-        val detected = prefs.getString("detected_sound", "") ?: ""
+
+        val detected =
+            prefs.getString("detected_sound", "") ?: ""
 
         status.text = when {
             detected.startsWith("Hata:") -> "Analiz hatası"
@@ -202,29 +269,41 @@ class MainActivity : Activity() {
         }
 
         val label = when (detected.lowercase()) {
+
             "snoring" -> "Horlama"
             "speech" -> "Konuşma"
             "cough" -> "Öksürük"
             "silence" -> "Sessizlik"
             "breathing" -> "Nefes sesi"
+            "music" -> "Müzik"
+            "noise" -> "Ortam gürültüsü"
+            "sneeze" -> "Hapşırma"
+            "laugh" -> "Gülme"
+            "sniff" -> "Burun çekme"
+            "wind" -> "Rüzgâr"
             "" -> "Bekleniyor"
+
             else -> detected
         }
 
         sound.text = label
 
-        count.text = "Horlama algılaması: " +
+        count.text =
+            "Horlama algılaması: " +
             prefs.getInt("snore_count", 0)
 
         val confidence =
             prefs.getFloat("snore_score", 0f)
 
-        score.text = "Model puanı: %" +
+        score.text =
+            "Horlama model puanı: %" +
             (confidence * 100).toInt()
 
         level.progress = if (active) {
+
             (prefs.getInt("audio_level", 0) / 50)
                 .coerceIn(0, 100)
+
         } else {
             0
         }
@@ -238,7 +317,10 @@ class MainActivity : Activity() {
         }
 
         val seconds = if (start > 0) {
-            ((end - start) / 1000).coerceAtLeast(0)
+
+            ((end - start) / 1000)
+                .coerceAtLeast(0)
+
         } else {
             0L
         }
@@ -254,13 +336,17 @@ class MainActivity : Activity() {
     private fun testNotification() {
 
         if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED) {
+            checkSelfPermission(
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED) {
 
             requestPermissions(
-                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                arrayOf(
+                    Manifest.permission.POST_NOTIFICATIONS
+                ),
                 11
             )
+
             return
         }
 
@@ -291,7 +377,8 @@ class MainActivity : Activity() {
             .build()
 
         manager.notify(
-            (System.currentTimeMillis() % Int.MAX_VALUE).toInt(),
+            (System.currentTimeMillis() % Int.MAX_VALUE)
+                .toInt(),
             notification
         )
     }
@@ -303,12 +390,18 @@ class MainActivity : Activity() {
     ): TextView {
 
         return TextView(this).apply {
+
             text = value
             textSize = size.toFloat()
-            setTextColor(Color.parseColor(color))
+
+            setTextColor(
+                Color.parseColor(color)
+            )
+
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(9), 0, dp(9))
+
+            setPadding(0, dp(7), 0, dp(7))
         }
     }
 
@@ -319,30 +412,45 @@ class MainActivity : Activity() {
     ): Button {
 
         return Button(this).apply {
+
             text = label
             textSize = 15f
+
             setTextColor(Color.WHITE)
+
             background = rounded(color)
 
             layoutParams =
-                LinearLayout.LayoutParams(-1, dp(56)).apply {
+                LinearLayout.LayoutParams(
+                    -1, dp(54)
+                ).apply {
+
                     setMargins(0, dp(7), 0, dp(7))
                 }
 
-            setOnClickListener { action() }
+            setOnClickListener {
+                action()
+            }
         }
     }
 
-    private fun rounded(color: String): GradientDrawable {
+    private fun rounded(
+        color: String
+    ): GradientDrawable {
 
         return GradientDrawable().apply {
+
             setColor(Color.parseColor(color))
+
             cornerRadius = dp(16).toFloat()
         }
     }
 
     private fun dp(value: Int): Int {
-        return (value * resources.displayMetrics.density).toInt()
+
+        return (
+            value * resources.displayMetrics.density
+        ).toInt()
     }
 
     override fun onResume() {
