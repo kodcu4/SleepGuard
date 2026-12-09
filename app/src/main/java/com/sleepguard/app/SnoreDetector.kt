@@ -24,7 +24,9 @@ class SnoreDetector(context: Context) : AutoCloseable {
         val label: String,
         val confidence: Float,
         val snoreScore: Float,
-        val isSnoring: Boolean
+        val isSnoring: Boolean,
+        val breathingScore: Float = 0f,
+        val rawSnoreScore: Float = 0f
     )
 
     fun analyze(samples: ShortArray): Detection {
@@ -49,33 +51,116 @@ class SnoreDetector(context: Context) : AutoCloseable {
 
         val result = classifier.classify(audioData)
 
-        val categories = result.classificationResults()
+        val frames = result.classificationResults()
+
+        val categories = frames
             .flatMap { it.classifications() }
             .flatMap { it.categories() }
 
-        val best = categories.maxByOrNull { it.score() }
+        val best = categories.maxByOrNull {
+            it.score()
+        }
 
-        val snoreScore = categories
-            .filter {
-                it.categoryName().contains(
-                    "Snoring",
-                    ignoreCase = true
+        var rawSnoreScore = 0f
+        var breathingScore = 0f
+        var filteredSnoreScore = 0f
+
+        for (frame in frames) {
+
+            val frameCategories = frame.classifications()
+                .flatMap { it.categories() }
+
+            fun getScore(vararg names: String): Float {
+
+                return frameCategories
+                    .filter { category ->
+                        names.any { name ->
+                            category.categoryName()
+                                .equals(name, ignoreCase = true)
+                        }
+                    }
+                    .maxOfOrNull { it.score() } ?: 0f
+            }
+
+            val snore = getScore("Snoring")
+
+            val breathing = getScore("Breathing")
+
+            val otherSound = getScore(
+                "Speech",
+                "Cough",
+                "Sneeze",
+                "Laugh",
+                "Gasp",
+                "Wheeze",
+                "Sniff",
+                "Snort",
+                "Music"
+            )
+
+            rawSnoreScore = maxOf(
+                rawSnoreScore,
+                snore
+            )
+
+            breathingScore = maxOf(
+                breathingScore,
+                breathing
+            )
+
+            val passesBreathingFilter =
+                snore >= breathing + 0.12f
+
+            val passesOtherSoundFilter =
+                snore >= otherSound + 0.08f
+
+            val passesMinimumScore =
+                snore >= 0.30f
+
+            if (
+                passesBreathingFilter &&
+                passesOtherSoundFilter &&
+                passesMinimumScore
+            ) {
+
+                filteredSnoreScore = maxOf(
+                    filteredSnoreScore,
+                    snore
                 )
             }
-            .maxOfOrNull { it.score() } ?: 0f
+        }
+
+        val label = when {
+
+            filteredSnoreScore >= 0.30f ->
+                "Snoring"
+
+            breathingScore >= 0.25f &&
+                breathingScore >= rawSnoreScore ->
+                "Breathing"
+
+            best?.categoryName()?.equals(
+                "Snoring",
+                ignoreCase = true
+            ) == true ->
+                "Belirsiz ses"
+
+            else ->
+                best?.categoryName() ?: "Unknown"
+        }
 
         return Detection(
-            label = best?.categoryName() ?: "Unknown",
+            label = label,
             confidence = best?.score() ?: 0f,
-            snoreScore = snoreScore,
-            isSnoring = snoreScore >= 0.80f &&
-    best?.categoryName()?.equals(
-        "Snoring", ignoreCase = true
-    ) == true
+            snoreScore = filteredSnoreScore,
+            isSnoring = filteredSnoreScore >= 0.45f,
+            breathingScore = breathingScore,
+            rawSnoreScore = rawSnoreScore
         )
     }
 
     override fun close() {
+
         classifier.close()
     }
 }
