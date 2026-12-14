@@ -479,13 +479,168 @@ class MainActivity : Activity() {
 
     private fun testAlarm() {
 
-        if (SnoreService.sessionActive) {
+    val token = "sleepguard_alarm_test"
+
+    handler.removeCallbacksAndMessages(token)
+
+    fun openAlarm() {
+
+        val alarmTime = Calendar.getInstance()
+
+        alarmTime.add(Calendar.MINUTE, 2)
+
+        val alarmIntent = Intent(
+            AlarmClock.ACTION_SET_ALARM
+        ).apply {
+
+            putExtra(
+                AlarmClock.EXTRA_HOUR,
+                alarmTime.get(Calendar.HOUR_OF_DAY)
+            )
+
+            putExtra(
+                AlarmClock.EXTRA_MINUTES,
+                alarmTime.get(Calendar.MINUTE)
+            )
+
+            putExtra(
+                AlarmClock.EXTRA_MESSAGE,
+                "SleepGuard Alarm Testi"
+            )
+
+            putExtra(
+                AlarmClock.EXTRA_VIBRATE,
+                true
+            )
+
+            putExtra(
+                AlarmClock.EXTRA_SKIP_UI,
+                false
+            )
+        }
+
+        try {
+
+            startActivity(alarmIntent)
+
+        } catch (e: Exception) {
 
             Toast.makeText(
                 this,
-                "Önce takibi durdur.",
+                "Alarm oluşturulamadı: ${e.message}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    if (!SnoreService.sessionActive) {
+
+        AlertDialog.Builder(this)
+            .setTitle("Manuel alarm testi")
+            .setMessage(
+                "İki dakika sonrasına test alarmı ayarlansın mı?"
+            )
+            .setPositiveButton("Alarmı ayarla") { _, _ ->
+                openAlarm()
+            }
+            .setNegativeButton("Vazgeç", null)
+            .show()
+
+        return
+    }
+
+    AlertDialog.Builder(this)
+        .setTitle("Horlama algılama testi")
+        .setMessage(
+            "Uygulama açıkken 60 saniye boyunca yeni bir horlama algılaması beklenecek."
+        )
+        .setPositiveButton("Testi başlat") { _, _ ->
+
+            val initialCount = prefs.getInt(
+                "snore_count", 0
+            )
+
+            val deadline =
+                SystemClock.elapsedRealtime() + 60000L
+
+            Toast.makeText(
+                this,
+                "Horlama testi başladı",
                 Toast.LENGTH_SHORT
             ).show()
+
+            val alarmCheck = object : Runnable {
+
+                override fun run() {
+
+                    if (!SnoreService.sessionActive) return
+
+                    if (isFinishing || isDestroyed) return
+
+                    if (!hasWindowFocus()) return
+
+                    if (
+                        SystemClock.elapsedRealtime() >= deadline
+                    ) {
+
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Test süresi doldu",
+                            Toast.LENGTH_SHORT
+                        ).show()
+
+                        return
+                    }
+
+                    val currentCount = prefs.getInt(
+                        "snore_count", 0
+                    )
+
+                    if (currentCount > initialCount) {
+
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Horlama algılandı")
+                            .setMessage(
+                                "Algılama testi başarılı. Takip durdurulup test alarmı ayarlansın mı?"
+                            )
+                            .setPositiveButton(
+                                "Alarmı ayarla"
+                            ) { _, _ ->
+
+                                startService(
+                                    Intent(
+                                        this@MainActivity,
+                                        SnoreService::class.java
+                                    ).setAction("stop")
+                                )
+
+                                openAlarm()
+                            }
+                            .setNegativeButton(
+                                "Vazgeç", null
+                            )
+                            .show()
+
+                        return
+                    }
+
+                    handler.postAtTime(
+                        this,
+                        token,
+                        SystemClock.uptimeMillis() + 500L
+                    )
+                }
+            }
+
+            handler.postAtTime(
+                alarmCheck,
+                token,
+                SystemClock.uptimeMillis() + 500L
+            )
+        }
+        .setNegativeButton("Vazgeç", null)
+        .show()
+    }
 
             return
         }
