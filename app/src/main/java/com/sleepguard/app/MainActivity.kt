@@ -1,4 +1,3 @@
-
 package com.sleepguard.app
 
 import android.Manifest
@@ -11,12 +10,14 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
 import android.media.MediaPlayer
 import android.os.*
+import android.provider.AlarmClock
 import android.view.Gravity
 import android.widget.*
 import org.json.JSONArray
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.Calendar
 
 class MainActivity : Activity() {
 
@@ -83,7 +84,7 @@ class MainActivity : Activity() {
         )
 
         root.addView(
-            text("Sürüm 3.1 • YAMNet AI", 14, "#A99AFF")
+            text("Sürüm 3.2 • YAMNet AI", 14, "#A99AFF")
         )
 
         status = text("Takip kapalı", 19, "#41D9C4")
@@ -162,6 +163,12 @@ class MainActivity : Activity() {
         root.addView(
             button("⌚ SAAT BİLDİRİM TESTİ", "#26334A") {
                 testNotification()
+            }
+        )
+
+        root.addView(
+            button("⏰ SAAT ALARM TESTİ", "#7662D9") {
+                testAlarm()
             }
         )
 
@@ -251,9 +258,10 @@ class MainActivity : Activity() {
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle("Ses kaydı izni")
                         .setMessage(
-                            "3 saniyelik kayıtlar telefonda saklanır. Odadaki herkesin izni olmalıdır."
+                            "Ses kayıtları telefonda saklanır. Odadaki herkesin izni olmalıdır."
                         )
                         .setPositiveButton("Kabul ediyorum") { _, _ ->
+
                             prefs.edit()
                                 .putBoolean("save_audio", true)
                                 .apply()
@@ -467,6 +475,77 @@ class MainActivity : Activity() {
             else ->
                 "Bildirim gönderildi • Onay bekleniyor"
         }
+    }
+
+    private fun testAlarm() {
+
+        if (SnoreService.sessionActive) {
+
+            Toast.makeText(
+                this,
+                "Önce takibi durdur.",
+                Toast.LENGTH_SHORT
+            ).show()
+
+            return
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Saat alarm testi")
+            .setMessage(
+                "Telefonun Saat uygulamasında iki dakika sonrasına tek seferlik bir test alarmı ayarlanacak."
+            )
+            .setPositiveButton("Alarmı ayarla") { _, _ ->
+
+                val alarmTime = Calendar.getInstance()
+
+                alarmTime.add(Calendar.MINUTE, 2)
+
+                val alarmIntent = Intent(
+                    AlarmClock.ACTION_SET_ALARM
+                ).apply {
+
+                    putExtra(
+                        AlarmClock.EXTRA_HOUR,
+                        alarmTime.get(Calendar.HOUR_OF_DAY)
+                    )
+
+                    putExtra(
+                        AlarmClock.EXTRA_MINUTES,
+                        alarmTime.get(Calendar.MINUTE)
+                    )
+
+                    putExtra(
+                        AlarmClock.EXTRA_MESSAGE,
+                        "SleepGuard Alarm Testi"
+                    )
+
+                    putExtra(
+                        AlarmClock.EXTRA_VIBRATE,
+                        true
+                    )
+
+                    putExtra(
+                        AlarmClock.EXTRA_SKIP_UI,
+                        false
+                    )
+                }
+
+                try {
+
+                    startActivity(alarmIntent)
+
+                } catch (e: Exception) {
+
+                    Toast.makeText(
+                        this,
+                        "Alarm oluşturulamadı: ${e.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            .setNegativeButton("Vazgeç", null)
+            .show()
     }
 
     private fun testNotification() {
