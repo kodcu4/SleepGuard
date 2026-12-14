@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -21,6 +22,7 @@ import kotlin.math.sqrt
 class SnoreService : Service() {
 
     companion object {
+
         @Volatile
         var sessionActive = false
             private set
@@ -82,19 +84,26 @@ class SnoreService : Service() {
             "sleep_tracking"
         )
             .setContentTitle("SleepGuard")
-            .setContentText("Enerji tasarruflu ses analizi aktif")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentText(
+                "Enerji tasarruflu ses analizi aktif"
+            )
+            .setSmallIcon(
+                android.R.drawable.ic_btn_speak_now
+            )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
 
         if (Build.VERSION.SDK_INT >= 30) {
+
             startForeground(
                 100,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             )
+
         } else {
+
             startForeground(100, notification)
         }
 
@@ -119,6 +128,71 @@ class SnoreService : Service() {
         worker?.start()
 
         return START_NOT_STICKY
+    }
+
+    private fun sendSnoreNotification(): Boolean {
+
+        if (
+            Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+
+        return runCatching {
+
+            val manager = getSystemService(
+                NotificationManager::class.java
+            )
+
+            if (!manager.areNotificationsEnabled()) {
+                return false
+            }
+
+            val channel = NotificationChannel(
+                "watch_test",
+                "Saat bildirimleri",
+                NotificationManager.IMPORTANCE_HIGH
+            )
+
+            channel.enableVibration(true)
+
+            channel.vibrationPattern =
+                longArrayOf(0, 400, 200, 400)
+
+            manager.createNotificationChannel(channel)
+
+            val contentIntent = PendingIntent.getActivity(
+                this,
+                30,
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val notification = Notification.Builder(
+                this,
+                "watch_test"
+            )
+                .setSmallIcon(
+                    android.R.drawable.ic_dialog_info
+                )
+                .setContentTitle("SleepGuard")
+                .setContentText("Olası horlama algılandı")
+                .setContentIntent(contentIntent)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setTimeoutAfter(60000L)
+                .build()
+
+            manager.notify(201, notification)
+
+            true
+
+        }.getOrDefault(false)
     }
 
     private fun analyzeAudio() {
@@ -163,12 +237,14 @@ class SnoreService : Service() {
 
         var quietFrames = 0
         var silenceFrames = 0
+        var followUpFrames = 0
 
         var eventActive = false
-        var followUpFrames = 0
 
         var totalFrames = 0
         var analyzedFrames = 0
+
+        var notificationSent = false
 
         var lastUiUpdate = 0L
         var lastSnoreTime = 0L
@@ -180,7 +256,8 @@ class SnoreService : Service() {
             .putInt("audio_level", 0)
             .putFloat("snore_score", 0f)
             .putLong("last_snore_time", 0L)
-            .putString("detected_sound", "Hazirlaniyor")
+            .putBoolean("snore_notification_sent", false)
+            .putString("detected_sound", "Hazırlanıyor")
             .apply()
 
         try {
@@ -225,8 +302,9 @@ class SnoreService : Service() {
                     )
 
                     if (read <= 0) {
+
                         throw IllegalStateException(
-                            "Mikrofon okuma hatasi: $read"
+                            "Mikrofon okuma hatası: $read"
                         )
                     }
 
@@ -248,8 +326,11 @@ class SnoreService : Service() {
                 val now = System.currentTimeMillis()
 
                 if (rms >= silenceThreshold) {
+
                     silenceFrames = 0
+
                 } else {
+
                     silenceFrames++
                 }
 
@@ -266,6 +347,7 @@ class SnoreService : Service() {
                     }
 
                 } else {
+
                     recentAudio.clear()
                 }
 
@@ -307,7 +389,8 @@ class SnoreService : Service() {
 
                 val hits = recentHits.count { it }
 
-                val strongSnore = snoreScore >= 0.85f
+                val strongSnore =
+                    snoreScore >= 0.85f
 
                 val confirmedSnore =
                     possibleSnore &&
@@ -334,8 +417,8 @@ class SnoreService : Service() {
 
                     eventActive = true
                     snoreCount++
-                    newEvent = true
 
+                    newEvent = true
                     lastSnoreTime = now
 
                     if (
@@ -361,6 +444,7 @@ class SnoreService : Service() {
                             }
 
                             storage.save(clip)
+
                             savedCount++
 
                         } catch (_: Exception) {
@@ -368,13 +452,31 @@ class SnoreService : Service() {
                     }
                 }
 
+                if (
+                    running &&
+                    confirmedSnore &&
+                    hits >= 2 &&
+                    !notificationSent
+                ) {
+
+                    notificationSent =
+                        sendSnoreNotification()
+
+                    prefs.edit()
+                        .putBoolean(
+                            "snore_notification_sent",
+                            notificationSent
+                        )
+                        .apply()
+                }
+
                 val displayLabel = when {
 
                     confirmedSnore ->
-                        "Olasi horlama"
+                        "Olası horlama"
 
                     possibleSnore ->
-                        "Horlama suphesi"
+                        "Horlama şüphesi"
 
                     else ->
                         detectedLabel
@@ -396,10 +498,22 @@ class SnoreService : Service() {
                         .putInt("audio_level", rms.toInt())
                         .putInt("snore_count", snoreCount)
                         .putFloat("snore_score", snoreScore)
-                        .putString("detected_sound", displayLabel)
-                        .putLong("last_snore_time", lastSnoreTime)
-                        .putInt("total_frames", totalFrames)
-                        .putInt("analyzed_frames", analyzedFrames)
+                        .putString(
+                            "detected_sound",
+                            displayLabel
+                        )
+                        .putLong(
+                            "last_snore_time",
+                            lastSnoreTime
+                        )
+                        .putInt(
+                            "total_frames",
+                            totalFrames
+                        )
+                        .putInt(
+                            "analyzed_frames",
+                            analyzedFrames
+                        )
                         .apply()
 
                     lastUiUpdate = now
@@ -442,17 +556,22 @@ class SnoreService : Service() {
                     .put("end", end)
                     .put("count", snoreCount)
                     .put("clips", savedCount)
+                    .put("notification_sent", notificationSent)
             )
 
             for (i in 0 until minOf(history.length(), 99)) {
 
                 history.optJSONObject(i)?.let {
+
                     updated.put(it)
                 }
             }
 
             prefs.edit()
-                .putString("history", updated.toString())
+                .putString(
+                    "history",
+                    updated.toString()
+                )
                 .putBoolean("tracking", false)
                 .putLong("end_time", end)
                 .putInt("snore_count", snoreCount)
@@ -473,7 +592,10 @@ class SnoreService : Service() {
         sessionActive = false
 
         wakeLock?.let {
-            if (it.isHeld) it.release()
+
+            if (it.isHeld) {
+                it.release()
+            }
         }
 
         wakeLock = null
